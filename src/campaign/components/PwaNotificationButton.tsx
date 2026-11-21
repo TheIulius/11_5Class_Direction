@@ -181,14 +181,26 @@ export const PwaNotificationButton: React.FC = () => {
           setIsSubscribed(true);
           setCurrentEndpoint(sub.endpoint);
           const token = getToken();
-          await fetch('/api/platform/push/subscribe', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({ subscription: sub.toJSON(), isStandalone }),
-          }).catch(() => {});
+          const syncKey = `${sub.endpoint}|${user?.id || 'guest'}|${user?.role || 'user'}|${isStandalone ? '1' : '0'}`;
+          let alreadySynced = false;
+          try {
+            alreadySynced = sessionStorage.getItem('class11_5_push_synced_key') === syncKey;
+          } catch {}
+          if (!alreadySynced) {
+            const res = await fetch('/api/platform/push/subscribe', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+              },
+              body: JSON.stringify({ subscription: sub.toJSON(), isStandalone }),
+            }).catch(() => null);
+            if (res?.ok) {
+              try {
+                sessionStorage.setItem('class11_5_push_synced_key', syncKey);
+              } catch {}
+            }
+          }
         } else {
           setIsSubscribed(false);
           setCurrentEndpoint(null);

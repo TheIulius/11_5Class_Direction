@@ -19,16 +19,16 @@ interface ScatteredPhoto {
 }
 
 const PHOTO_SOURCES = [
-  '/class-photos/image.png',
-  '/class-photos/image1.png',
-  '/class-photos/image2.png',
-  '/class-photos/image3.png',
-  '/class-photos/image4.png',
-  '/class-photos/IMG_3480.png',
-  '/class-photos/IMG_3481.png',
-  '/class-photos/IMG_3483.png',
-  '/class-photos/IMG_3485.png',
-  '/class-photos/IMG_3487.png',
+  '/class-photos/image.jpg',
+  '/class-photos/image1.jpg',
+  '/class-photos/image2.jpg',
+  '/class-photos/image3.jpg',
+  '/class-photos/image4.jpg',
+  '/class-photos/IMG_3480.jpg',
+  '/class-photos/IMG_3481.jpg',
+  '/class-photos/IMG_3483.jpg',
+  '/class-photos/IMG_3485.jpg',
+  '/class-photos/IMG_3487.jpg',
   '/class-photos/462538264_876806777613184_4586675279275945247_n.jpg',
   '/class-photos/462573273_345446471965507_168602458059275936_n.jpg.webp',
   '/class-photos/469747528_8980631125327409_5980355998330416835_n.jpg',
@@ -210,6 +210,7 @@ export const BackgroundClassPhotos: React.FC<BackgroundClassPhotosProps> = () =>
       <img
         src={photo.src}
         alt=""
+        loading="lazy"
         decoding="async"
         className="w-full aspect-[4/3] rounded-[5px] object-cover brightness-[0.97] contrast-[0.96] saturate-[0.90]"
       />

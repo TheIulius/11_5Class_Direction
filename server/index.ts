@@ -5378,23 +5378,45 @@ app.post('/api/platform/push/subscribe', (req: Request, res: Response) => {
     updatedAt: new Date().toISOString(),
   };
 
+  let pwaChanged = false;
   if (auth?.user && isStandalone) {
-    auth.user.pwaInstalled = true;
-    auth.user.pwaInstalledAt = auth.user.pwaInstalledAt || new Date().toISOString();
-    auth.user.pwaDevice = detectDeviceLabel(ua);
+    const devLabel = detectDeviceLabel(ua);
+    if (!auth.user.pwaInstalled || auth.user.pwaDevice !== devLabel) {
+      auth.user.pwaInstalled = true;
+      auth.user.pwaInstalledAt = auth.user.pwaInstalledAt || new Date().toISOString();
+      auth.user.pwaDevice = devLabel;
+      pwaChanged = true;
+    }
   }
 
   const existingIdx = p.pushSubscriptions.findIndex((s) => s.endpoint === newEntry.endpoint);
+  let subChanged = false;
   if (existingIdx >= 0) {
-    p.pushSubscriptions[existingIdx] = newEntry;
+    const prev = p.pushSubscriptions[existingIdx];
+    const isIdentical =
+      prev.keys?.p256dh === newEntry.keys.p256dh &&
+      prev.keys?.auth === newEntry.keys.auth &&
+      (prev.userId || '') === (newEntry.userId || '') &&
+      (prev.username || '') === (newEntry.username || '') &&
+      (prev.role || 'user') === newEntry.role &&
+      Boolean(prev.canModerate) === Boolean(newEntry.canModerate) &&
+      Boolean(prev.isStandalone) === Boolean(newEntry.isStandalone);
+    if (!isIdentical) {
+      p.pushSubscriptions[existingIdx] = newEntry;
+      subChanged = true;
+    }
   } else {
     p.pushSubscriptions.push(newEntry);
+    subChanged = true;
   }
 
-  savePlatformCMS(data, `Push subscription registered for @${auth?.user.username || 'guest'}`);
+  if (subChanged || pwaChanged) {
+    savePlatformCMS(data, `Push subscription registered for @${auth?.user.username || 'guest'}`);
+  }
   res.json({
     success: true,
     totalSubscriptions: p.pushSubscriptions.length,
+    unchanged: !subChanged && !pwaChanged,
   });
 });
 
@@ -6809,19 +6831,80 @@ app.use((err: any, req: Request, res: Response, next: any) => {
   return res.status(err?.status || 500).json({ error: err?.message || 'Server error' });
 });
 
-// Static assets in production
+// Static assets in production (with in-memory gzip for text/JS/CSS bundles and long-term caching)
 const clientDist = path.join(__dirname, '../dist');
+const STATIC_GZIP_CACHE = new Map<string, { buf: Buffer; mime: string }>();
+const GZIPPABLE_MIME_BY_EXT: Record<string, string> = {
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+};
+
+function applyStaticCacheHeaders(res: Response, filePath: string): void {
+  if (filePath.endsWith('.html')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
+  } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (filePath.endsWith(`${path.sep}sw.js`)) {
+    res.setHeader('Cache-Control', 'no-cache');
+  } else if (
+    filePath.includes(`${path.sep}class-photos${path.sep}`) ||
+    filePath.includes(`${path.sep}icons${path.sep}`) ||
+    filePath.includes(`${path.sep}fonts${path.sep}`) ||
+    filePath.includes(`${path.sep}quiz${path.sep}`) ||
+    filePath.includes(`${path.sep}videos${path.sep}`)
+  ) {
+    res.setHeader('Cache-Control', 'public, max-age=2592000');
+  }
+}
+
+app.use((req: Request, res: Response, next: any) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return next();
+  const acceptEnc = String(req.headers['accept-encoding'] || '');
+  if (!acceptEnc.includes('gzip')) return next();
+
+  const ext = path.extname(req.path).toLowerCase();
+  const mime = GZIPPABLE_MIME_BY_EXT[ext];
+  if (!mime) return next();
+
+  const cleanRel = path.posix.normalize(req.path).replace(/^\/+/, '');
+  if (cleanRel.startsWith('..') || cleanRel.includes('/../')) return next();
+  const fullPath = path.resolve(clientDist, cleanRel);
+  if (!fullPath.startsWith(path.resolve(clientDist) + path.sep)) return next();
+
+  try {
+    let entry = STATIC_GZIP_CACHE.get(fullPath);
+    if (!entry) {
+      if (!fs.existsSync(fullPath)) return next();
+      const stat = fs.statSync(fullPath);
+      if (!stat.isFile() || stat.size < 1024) return next();
+      const raw = fs.readFileSync(fullPath);
+      const gz = zlib.gzipSync(raw, { level: 6 });
+      entry = { buf: gz, mime };
+      if (STATIC_GZIP_CACHE.size < 40) {
+        STATIC_GZIP_CACHE.set(fullPath, entry);
+      }
+    }
+    res.setHeader('Content-Type', entry.mime);
+    res.setHeader('Content-Encoding', 'gzip');
+    res.setHeader('Vary', 'Accept-Encoding');
+    res.setHeader('Content-Length', String(entry.buf.byteLength));
+    applyStaticCacheHeaders(res, fullPath);
+    if (req.method === 'HEAD') return res.end();
+    return res.end(entry.buf);
+  } catch {
+    return next();
+  }
+});
+
 app.use(express.static(clientDist, {
   setHeaders: (res, filePath) => {
-    if (filePath.endsWith('.html')) {
-      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-      res.setHeader('Pragma', 'no-cache');
-      res.setHeader('Expires', '0');
-    } else if (filePath.includes(`${path.sep}assets${path.sep}`)) {
-      res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
-    } else if (filePath.endsWith(`${path.sep}sw.js`)) {
-      res.setHeader('Cache-Control', 'no-cache');
-    }
+    applyStaticCacheHeaders(res, filePath);
   }
 }));
 
